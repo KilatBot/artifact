@@ -3,6 +3,7 @@ require "digest"
 
 class ArtifactMcp
   class IdempotencyMismatch < ArgumentError; end
+  class PublishScopeRequired < StandardError; end
   class Server < MCP::Server
     private
 
@@ -31,11 +32,11 @@ class ArtifactMcp
     [ "list_artifacts", "read", "List the workspace's artifacts, newest first (100 per page)", PAGE, [] ],
     [ "get_artifact", "read", "Read an artifact with the content of its latest version, or of an older version number", ID.merge(version: INTEGER), %w[id] ],
     [ "create_artifact", "write", "Create a private artifact. Reuse request_id only to retry the identical call", { request_id: { type: "string", minLength: 1, maxLength: 128 }, title: STRING, kind: KIND, content: CONTENT, design_kit_id: INTEGER }, %w[request_id title kind content] ],
-    [ "update_artifact", "write", "Save full new content with the version you read as expected_version. Reuse request_id only for identical retries. Unpinned public links change immediately.",
+    [ "update_artifact", "write", "Save full new content with the version you read as expected_version. Reuse request_id only for identical retries. Updating an unpinned public artifact also requires publish scope.",
       ID.merge(content: CONTENT, title: STRING, kind: KIND, expected_version: INTEGER, request_id: { type: "string", minLength: 1, maxLength: 128 }), %w[id content expected_version] ],
     [ "artifact_history", "read", "List versions (number, title, author, date; no content), newest first (100 per page). Read one with get_artifact and version", ID.merge(PAGE), %w[id] ],
-    [ "restore_artifact", "write", "Append an older version as latest, requiring expected_version. Reuse request_id only for identical retries.", ID.merge(version: INTEGER, expected_version: INTEGER, request_id: { type: "string", minLength: 1, maxLength: 128 }), %w[id version expected_version] ],
-    [ "delete_artifact", "write", "Delete an artifact: its link stops working at once. The owner can restore it from the web app for 7 days", ID, %w[id] ],
+    [ "restore_artifact", "write", "Append an older version as latest, requiring expected_version. Reuse request_id only for identical retries. Restoring an unpinned public artifact also requires publish scope.", ID.merge(version: INTEGER, expected_version: INTEGER, request_id: { type: "string", minLength: 1, maxLength: 128 }), %w[id version expected_version] ],
+    [ "delete_artifact", "write", "Delete an artifact: its link stops working at once. Deleting a public artifact also requires publish scope. The owner can restore it from the web app for 7 days", ID, %w[id] ],
     [ "list_design_kits", "read", "List workspace design kits (100 per page)", PAGE, [] ],
     [ "create_design_kit", "write", "Create a shared design kit (font, colours) used to style markdown artifacts", { name: STRING, tokens: { type: "object", properties: { font: STRING, background: STRING, foreground: STRING, accent: STRING }, additionalProperties: false } }, %w[name tokens] ],
     [ "update_design_kit", "write", "Update a shared design kit", ID.merge(name: STRING, tokens: { type: "object", properties: { font: STRING, background: STRING, foreground: STRING, accent: STRING }, additionalProperties: false }), %w[id name tokens] ],
@@ -53,8 +54,10 @@ class ArtifactMcp
           next ArtifactMcp.error_response("permission_denied", "Permission denied: #{scope} scope required", required_scope: scope)
         end
         begin
-          result = ArtifactMcp.perform(name, server_context[:workspace], arguments, base_url: server_context[:base_url], actor: server_context[:actor])
+          result = ArtifactMcp.perform(name, server_context[:workspace], arguments, base_url: server_context[:base_url], actor: server_context[:actor], scopes: server_context[:scopes])
           MCP::Tool::Response.new([ { type: "text", text: JSON.generate(result) } ])
+        rescue PublishScopeRequired => error
+          ArtifactMcp.error_response("permission_denied", error.message, required_scope: "publish")
         rescue ActiveRecord::RecordNotFound
           ArtifactMcp.error_response("not_found", "Not found in this workspace")
         rescue Artifact::Conflict => error
@@ -73,7 +76,7 @@ class ArtifactMcp
     MCP::Tool::Response.new([ { type: "text", text: JSON.generate({ error: code, message: message }.merge(details)) } ], error: true)
   end
 
-  def self.perform(name, workspace, input, base_url: nil, actor: nil, receipt: true)
+  def self.perform(name, workspace, input, base_url: nil, actor: nil, scopes: [], receipt: true)
     raise ActiveRecord::RecordNotFound unless workspace
     input = input.to_h.symbolize_keys.slice(*INPUT_KEYS.fetch(name))
     input[:tokens] = input[:tokens].transform_keys(&:to_s) if input[:tokens].is_a?(Hash)
@@ -89,7 +92,7 @@ class ArtifactMcp
             raise IdempotencyMismatch, "request_id already used with different input, tool or connection" unless previous.fingerprint == fingerprint
             previous.result
           else
-            result = perform(name, workspace, input, base_url: base_url, actor: actor, receipt: false)
+            result = perform(name, workspace, input, base_url: base_url, actor: actor, scopes: scopes, receipt: false)
             McpRequest.create!(workspace: workspace, request_id: request_id, fingerprint: fingerprint, result: result)
             result
           end
@@ -115,6 +118,7 @@ class ArtifactMcp
       raise ArgumentError, "A file artifact can't be changed here" if artifact.kind == "file"
       raise ArgumentError, "expected_version is required" unless input[:expected_version]
       artifact.with_lock do
+        require_publish_scope!(artifact, scopes)
         artifact.revise!(expected_version: input[:expected_version], title: input[:title].presence || artifact.title,
           kind: input[:kind] || artifact.kind, content: input[:content], author: author, actor: actor)
         summary(artifact, base_url)
@@ -126,12 +130,16 @@ class ArtifactMcp
       artifact = workspace.artifacts.active.find(input[:id])
       raise ArgumentError, "expected_version is required" unless input[:expected_version]
       artifact.with_lock do
+        require_publish_scope!(artifact, scopes)
         artifact.restore!(version_id: artifact.versions.find_by!(number: input[:version]).id, expected_version: input[:expected_version], author: author, actor: actor)
         summary(artifact, base_url)
       end
     when "delete_artifact"
       artifact = workspace.artifacts.active.find(input[:id])
-      artifact.archive!
+      artifact.with_lock do
+        require_publish_scope!(artifact, scopes, withdrawing: true)
+        artifact.archive!
+      end
       { "id" => artifact.id, "deleted" => true, "restorable_until" => artifact.purge_at }
     when "list_design_kits"
       workspace.design_kits.order(:id).offset(input.fetch(:offset, 0)).limit(100).map { |kit| kit.as_json(only: %i[id name tokens version]) }
@@ -151,6 +159,14 @@ class ArtifactMcp
       summary(artifact, base_url)
     end
   end
+
+  def self.require_publish_scope!(artifact, scopes, withdrawing: false)
+    return if scopes.include?("publish") || !artifact.published_version_id
+    return if artifact.public_version_number && !withdrawing
+
+    raise PublishScopeRequired, "Permission denied: publish scope required to change or withdraw a public link"
+  end
+  private_class_method :require_publish_scope!
 
   # url is the one link to give people: the owner can open it while private, everyone once public.
   def self.summary(artifact, base_url = nil)

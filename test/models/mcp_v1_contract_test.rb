@@ -62,6 +62,7 @@ class McpV1ModelContractTest < ActiveSupport::TestCase
   end
 
   test "pinned revisions stay private until explicit publication, latest links remain live" do
+    @token.update!(scopes: "read write publish")
     previous = ENV["KILAT_PUBLIC_LINKS"]
     ENV["KILAT_PUBLIC_LINKS"] = "latest"
     @artifact.publish!
@@ -85,6 +86,6 @@ class McpV1ModelContractTest < ActiveSupport::TestCase
   private
 
   def perform(name, input)
-    ArtifactMcp.perform(name, @workspace, input, actor: @token)
+    ArtifactMcp.perform(name, @workspace, input, actor: @token, scopes: @token.scopes.split)
   end
 end

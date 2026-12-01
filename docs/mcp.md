@@ -45,7 +45,7 @@ Do not put secrets in artifact content, URLs, screenshots or source control.
 | --- | --- |
 | `read` | List/read artifacts, history and design kits |
 | `write` | Create/revise/restore drafts and create/update design kits |
-| `publish` | Publish or unpublish specified artifacts |
+| `publish` | Make artifacts public, change what a live link serves, or withdraw a public link |
 
 Scopes are independent. `write` does not include `publish`, and does not implicitly grant `read`.
 
@@ -59,10 +59,10 @@ OAuth defaults and the personal-token form select `read write`; `publish` is alw
 | `list_artifacts` | `read` | Optional `offset`; 100 results per page |
 | `get_artifact` | `read` | Artifact `id`; optional `version` number |
 | `create_artifact` | `write` | `request_id`, `title`, `kind`, `content`; optional `design_kit_id` |
-| `update_artifact` | `write` | `id`, `content`, `expected_version`; optional `title`, `kind`, `request_id` |
+| `update_artifact` | `write` (also `publish` for an unpinned public link) | `id`, `content`, `expected_version`; optional `title`, `kind`, `request_id` |
 | `artifact_history` | `read` | `id`; optional `offset`; 100 results per page |
-| `restore_artifact` | `write` | `id`, `version`, `expected_version`; optional `request_id` |
-| `delete_artifact` | `write` | `id`; restorable in the web app for 7 days |
+| `restore_artifact` | `write` (also `publish` for an unpinned public link) | `id`, `version`, `expected_version`; optional `request_id` |
+| `delete_artifact` | `write` (also `publish` for any public link) | `id`; restorable in the web app for 7 days |
 | `list_design_kits` | `read` | Optional `offset`; 100 results per page |
 | `create_design_kit` | `write` | `name`, `tokens` |
 | `update_design_kit` | `write` | Kit `id`, `name`, `tokens` |
@@ -80,6 +80,8 @@ Update and restore require `expected_version`, checked under the artifact lock. 
 Tool errors have `isError:true` and JSON text `{error,message,...}`. Codes: `version_conflict` (includes `current_version` and `recovery` hint), `not_found`, `permission_denied` (includes `required_scope`), `invalid_request`, `idempotency_mismatch`. Invalid/revoked authentication instead returns HTTP 401 `{error:"invalid_token"}` and discovery challenge. Protocol errors remain JSON-RPC errors.
 
 `KILAT_PUBLIC_LINKS=latest` (default/self-host) follows every revision. `pinned` (cloud) pins on publication; revisions never advance a pin. Existing null-pin publications continue following latest. The owner can choose **Update public link** on the artifact page. Calling `publish_artifact` again advances a pin too: opt-in `publish` scope is explicit owner delegation for this action, not just initial publication. Ask the owner before publishing/advancing. Unpublish clears the pin and disables anonymous page/frame/export/file access; public responses use no-store caching.
+
+Without `publish`, an MCP connection with `write` can revise or restore drafts behind a pinned link, but it cannot revise or restore an unpinned public artifact, unpublish any artifact, or delete a public artifact. Denied calls return `permission_denied` with `required_scope: "publish"`.
 
 MCP exposes file metadata, not binary upload/download tools. Browser uploads and authorized HTTP downloads handle files.
 

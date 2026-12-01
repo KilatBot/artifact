@@ -124,7 +124,7 @@ Unpublishing disables the public endpoint, but cannot recall copies already down
 
 ## Connect an agent
 
-Point a compatible Streamable HTTP client at `https://your-host.example/mcp` and authorize with OAuth, or create a revocable personal token in **Connections**. No stdio endpoint is provided. Scopes are independent: `read`, `write`, and opt-in `publish`. Ask the owner before publishing.
+Point a compatible Streamable HTTP client at `https://your-host.example/mcp` and authorize with OAuth, or create a revocable personal token in **Connections**. No stdio endpoint is provided. Scopes are independent: `read`, `write`, and opt-in `publish`. Updating or restoring an unpinned public artifact, or deleting any public artifact, requires both `write` and `publish`. Ask the owner before publishing.
 
 See [Connecting agents](docs/mcp.md) for OAuth discovery, tested clients, bearer tokens, the full v1 tool contract, retry/error handling and an editable HTML launch template.
 

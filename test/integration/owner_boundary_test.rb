@@ -113,7 +113,7 @@ class OwnerBoundaryTest < ActionDispatch::IntegrationTest
 
   test "an agent creates, revises with version checks, publishes, changes kind and deletes" do
     base = "https://artifact.example"
-    perform = ->(tool, input) { ArtifactMcp.perform(tool, @workspace, input, base_url: base) }
+    perform = ->(tool, input) { ArtifactMcp.perform(tool, @workspace, input, base_url: base, scopes: %w[write publish]) }
     created = perform.("create_artifact", { request_id: "r1", title: "Deck", kind: "markdown", content: "# Plan\n\n- one" })
     assert_equal "#{base}/p/#{Artifact.find(created["id"]).public_id}", created["url"]
     assert_equal 1, created["version"]

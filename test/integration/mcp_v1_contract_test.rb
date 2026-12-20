@@ -117,6 +117,70 @@ class McpV1ContractTest < ActionDispatch::IntegrationTest
     call_tool(@a_secret, "create_artifact", request_id: "create", title: "Changed", kind: "markdown", content: "v1", error: "idempotency_mismatch")
   end
 
+  test "write alone cannot change or withdraw a link that follows latest" do
+    ENV["KILAT_PUBLIC_LINKS"] = "latest"
+    _, writer_secret = ApiToken.issue!(workspace: @workspace, name: "Writer", scopes: %w[write])
+    created = call_tool(writer_secret, "create_artifact", request_id: "create-live", title: "Live", kind: "markdown", content: "Historical draft")
+    id = created.fetch("id")
+    call_tool(writer_secret, "update_artifact", id: id, content: "Published snapshot", expected_version: 1)
+    call_tool(@a_secret, "publish_artifact", id: id)
+    artifact = @workspace.artifacts.find(id)
+    public_client = open_session
+    frame_path = public_artifact_frame_path(artifact.public_id)
+    public_client.get frame_path
+    assert_equal 200, public_client.response.status
+    original_body = public_client.response.body
+    assert_includes original_body, "Published snapshot"
+
+    update = { id: id, expected_version: 2, content: "New snapshot", request_id: "update-live" }
+    restore = { id: id, expected_version: 2, version: 1, request_id: "restore-live" }
+    [
+      [ "update_artifact", update ],
+      [ "restore_artifact", restore ],
+      [ "delete_artifact", { id: id } ],
+      [ "unpublish_artifact", { id: id } ]
+    ].each do |tool, input|
+      result = call_tool(writer_secret, tool, **input, error: "permission_denied")
+      assert_equal "publish", result["required_scope"]
+      public_client.get frame_path
+      assert_equal 200, public_client.response.status
+      assert_equal original_body, public_client.response.body
+    end
+    assert_equal 2, artifact.versions.count
+    assert_empty McpRequest.where(workspace: @workspace, request_id: %w[update-live restore-live])
+
+    call_tool(@a_secret, "update_artifact", **update)
+    public_client.get frame_path
+    assert_equal 200, public_client.response.status
+    assert_includes public_client.response.body, "New snapshot"
+    call_tool(@a_secret, "restore_artifact", **restore.merge(expected_version: 3))
+    public_client.get frame_path
+    assert_equal 200, public_client.response.status
+    assert_includes public_client.response.body, "Historical draft"
+    assert_equal true, call_tool(@a_secret, "delete_artifact", id: id)["deleted"]
+    public_client.get frame_path
+    assert_equal 404, public_client.response.status
+  end
+
+  test "write alone can revise a pinned artifact without changing its public snapshot" do
+    _, writer_secret = ApiToken.issue!(workspace: @workspace, name: "Writer", scopes: %w[write])
+    created = call_tool(writer_secret, "create_artifact", request_id: "create-pinned", title: "Pinned", kind: "markdown", content: "Historical draft")
+    id = created.fetch("id")
+    call_tool(writer_secret, "update_artifact", id: id, content: "Pinned snapshot", expected_version: 1)
+    artifact = @workspace.artifacts.find(id)
+    assert_equal 2, call_tool(@a_secret, "publish_artifact", id: id)["public_version"]
+
+    assert_equal 3, call_tool(writer_secret, "update_artifact", id: id, content: "Private revision", expected_version: 2)["version"]
+    assert_equal 4, call_tool(writer_secret, "restore_artifact", id: id, version: 1, expected_version: 3)["version"]
+    result = call_tool(writer_secret, "delete_artifact", id: id, error: "permission_denied")
+    assert_equal "publish", result["required_scope"]
+    get public_artifact_frame_path(artifact.public_id)
+    assert_response :success
+    assert_includes response.body, "Pinned snapshot"
+    refute_includes response.body, "Private revision"
+    refute_includes response.body, "Historical draft"
+  end
+
   test "public file downloads stay pinned and become unavailable after unpublish" do
     first = ActiveStorage::Blob.create_and_upload!(io: StringIO.new("original file"), filename: "first.txt", content_type: "text/plain")
     second = ActiveStorage::Blob.create_and_upload!(io: StringIO.new("new private file"), filename: "second.txt", content_type: "text/plain")
